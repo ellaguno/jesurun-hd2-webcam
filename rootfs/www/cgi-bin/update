@@ -1,0 +1,18 @@
+#!/bin/sh
+# Actualización por red: POST crudo de un archivo del sistema; se valida y se reemplaza de forma atómica.
+#   curl --data-binary @uInitrd-hd2 "http://<ip>/cgi-bin/update?f=uInitrd-hd2"
+echo "Content-Type: text/plain"; echo
+f=$(printf '%s' "${QUERY_STRING#f=}" | tr -cd 'A-Za-z0-9.-')
+case "$f" in zImage-hd2|uInitrd-hd2|hd2.dtb|boot.scr) ;; *) echo "ERROR: archivo no permitido"; exit 0 ;; esac
+[ "$REQUEST_METHOD" = POST ] && [ "${CONTENT_LENGTH:-0}" -gt 1000 ] && [ "$CONTENT_LENGTH" -lt 16000000 ] || { echo "ERROR: tamaño"; exit 0; }
+head -c "$CONTENT_LENGTH" > /mnt/$f.new
+n=$(stat -c %s /mnt/$f.new)
+[ "$n" = "$CONTENT_LENGTH" ] || { rm -f /mnt/$f.new; echo "ERROR: recibidos $n de $CONTENT_LENGTH bytes"; exit 0; }
+case "$f" in
+	zImage-hd2) m=$(od -A n -t x4 -j 36 -N 4 /mnt/$f.new | tr -d ' '); want=016f2818 ;;
+	hd2.dtb)    m=$(od -A n -t x1 -N 4 /mnt/$f.new | tr -d ' '); want=d00dfeed ;;
+	*)          m=$(od -A n -t x1 -N 4 /mnt/$f.new | tr -d ' '); want=27051956 ;;
+esac
+[ "$m" = "$want" ] || { rm -f /mnt/$f.new; echo "ERROR: formato inválido ($m)"; exit 0; }
+sync; mv /mnt/$f.new /mnt/$f; sync
+echo "OK $f $(md5sum /mnt/$f | cut -c1-32)"

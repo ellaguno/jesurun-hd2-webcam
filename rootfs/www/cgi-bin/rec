@@ -1,0 +1,113 @@
+#!/bin/sh
+# Grabaciones: línea de tiempo por día, miniaturas y reproductor MJPEG-AVI en el navegador
+REC=/mnt/rec
+
+# --- lista de clips en JSON: nombre, tamaño, cuadros, microsegundos por cuadro, miniatura ---
+json() {
+	first=1
+	printf '['
+	for f in $(ls -r $REC/*.avi 2>/dev/null); do
+		n=$(basename "$f" .avi)
+		sz=$(stat -c %s "$f" 2>/dev/null || ls -l "$f" | awk '{print $5}')
+		us=$(od -A n -t u4 -j 32 -N 4 "$f" 2>/dev/null | tr -d ' ')
+		fr=$(od -A n -t u4 -j 48 -N 4 "$f" 2>/dev/null | tr -d ' ')
+		th=0; [ -f "$REC/$n.jpg" ] && th=1
+		[ $first = 1 ] || printf ','
+		first=0
+		printf '{"n":"%s","s":%s,"f":%s,"us":%s,"t":%s}' "$n" "${sz:-0}" "${fr:-0}" "${us:-200000}" "$th"
+	done
+	printf ']'
+}
+
+if [ "$QUERY_STRING" = json ]; then
+	echo "Content-Type: application/json"; echo; json; exit 0
+fi
+if [ "${QUERY_STRING%%=*}" = borrar ] && [ "$REQUEST_METHOD" = POST ]; then
+	n=$(printf '%s' "${QUERY_STRING#borrar=}" | tr -cd '0-9-')
+	[ -n "$n" ] && rm -f "$REC/$n.avi" "$REC/$n.jpg"; sync
+	echo "Content-Type: text/plain"; echo; echo ok; exit 0
+fi
+
+echo "Content-Type: text/html; charset=utf-8"
+echo
+cat <<'EOF'
+<!doctype html><html lang=es><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Grabaciones · Jesurun HD2</title><style>
+body{font-family:system-ui,sans-serif;margin:0;background:#f4f4f5;color:#222}
+header{background:#1f2937;color:#fff;padding:12px 16px;display:flex;gap:12px;align-items:center}
+header a{color:#cbd5e1}h1{font-size:18px;margin:0;flex:1}
+main{max-width:980px;margin:auto;padding:12px 16px}
+.days{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 12px}.days button{border:0;border-radius:16px;padding:6px 12px;background:#e5e7eb;cursor:pointer}
+.days button.on{background:#2563eb;color:#fff}
+.tl{position:relative;height:46px;background:#fff;border-radius:8px;box-shadow:0 1px 3px #0002;margin-bottom:6px}
+.tl .h{position:absolute;top:0;bottom:0;border-left:1px solid #e5e7eb;font-size:10px;color:#9ca3af;padding-left:2px}
+.tl .c{position:absolute;top:16px;height:22px;background:#2563eb;border-radius:3px;min-width:3px;cursor:pointer;opacity:.85}
+.tl .c:hover,.tl .c.sel{background:#f59e0b;opacity:1}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin-top:12px}
+.card{background:#fff;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px #0002;cursor:pointer}
+.card img{width:100%;aspect-ratio:4/3;object-fit:cover;background:#111;display:block}
+.card div{padding:6px 8px;font-size:13px}.card small{color:#6b7280}
+#player{display:none;position:fixed;inset:0;background:#000d;z-index:9;align-items:center;justify-content:center}
+#player .box{background:#111;border-radius:10px;padding:10px;width:min(960px,96vw);color:#ddd}
+#player canvas{width:100%;background:#000;border-radius:6px;display:block}
+.ctl{display:flex;gap:8px;align-items:center;margin-top:8px}.ctl input{flex:1}
+.ctl button,.ctl a{background:#374151;color:#fff;border:0;border-radius:6px;padding:6px 10px;text-decoration:none;font-size:14px;cursor:pointer}
+.empty{color:#6b7280;padding:20px;text-align:center}
+</style></head><body>
+<header><h1>Grabaciones</h1><a href="/cgi-bin/config">configuración</a></header>
+<main><div class=days id=days></div><div class=tl id=tl></div><div id=info></div><div class=grid id=grid></div></main>
+<div id=player><div class=box><div id=ptitle style="margin-bottom:6px"></div><canvas id=cv></canvas>
+<div class=ctl><button id=pp>⏸</button><input type=range id=seek min=0 value=0><span id=ptime>0:00</span>
+<a id=dl download>descargar</a><button id=del>borrar</button><button id=close>cerrar</button></div></div></div>
+<script>
+const $=id=>document.getElementById(id);
+let clips=[],day=null,P={};
+const fmt=s=>{s=Math.round(s);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+const parse=n=>({d:n.slice(0,8),h:+n.slice(9,11),m:+n.slice(11,13),s:+n.slice(13,15)});
+const dur=c=>c.f*c.us/1e6;
+async function load(){
+  clips=await (await fetch('/cgi-bin/rec?json')).json();
+  const days=[...new Set(clips.map(c=>c.n.slice(0,8)))];
+  if(!day||!days.includes(day))day=days[0];
+  $('days').innerHTML=days.map(d=>`<button class="${d==day?'on':''}" onclick="day='${d}';render()">${d.slice(6,8)}/${d.slice(4,6)}/${d.slice(0,4)}</button>`).join('')||'';
+  render();
+}
+function render(){
+  document.querySelectorAll('#days button').forEach(b=>b.classList.toggle('on',b.textContent.split('/').reverse().join('')==day));
+  const list=clips.filter(c=>c.n.startsWith(day||'x'));
+  let tl='';for(let h=0;h<24;h+=2)tl+=`<div class=h style="left:${h/24*100}%">${h}h</div>`;
+  for(const c of list){const p=parse(c.n),st=p.h*3600+p.m*60+p.s,w=Math.max(dur(c),20);
+    tl+=`<div class=c id="tl_${c.n}" title="${p.h}:${String(p.m).padStart(2,'0')} · ${fmt(dur(c))}" style="left:${st/864}%;width:${w/864}%" onclick="play('${c.n}')"></div>`;}
+  $('tl').innerHTML=tl;
+  const tot=list.reduce((a,c)=>a+c.s,0);
+  $('info').innerHTML=list.length?`<small>${list.length} clips · ${(tot/1048576).toFixed(1)} MB</small>`:'';
+  $('grid').innerHTML=list.length?list.map(c=>{const p=parse(c.n);return `<div class=card onclick="play('${c.n}')">
+   ${c.t?`<img loading=lazy src="/rec/${c.n}.jpg">`:'<img alt="">'}<div><b>${String(p.h).padStart(2,'0')}:${String(p.m).padStart(2,'0')}:${String(p.s).padStart(2,'0')}</b>
+   <small> · ${c.f?fmt(dur(c)):'grabando…'} · ${(c.s/1048576).toFixed(1)} MB</small></div></div>`}).join(''):'<div class=empty>No hay grabaciones.</div>';
+}
+/* Reproductor: extrae los cuadros JPEG ('00dc') del AVI y los dibuja a su ritmo */
+async function play(n){
+  stop();const c=clips.find(x=>x.n==n);document.querySelectorAll('.tl .c').forEach(e=>e.classList.toggle('sel',e.id=='tl_'+n));
+  $('player').style.display='flex';$('ptitle').textContent=n.replace(/(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/,'$3/$2/$1 $4:$5:$6')+' · cargando…';
+  $('dl').href='/rec/'+n+'.avi';P={n,frames:[],i:0,dt:(c.us||200000)/1000,run:true};
+  const b=new Uint8Array(await (await fetch('/rec/'+n+'.avi')).arrayBuffer());
+  const dv=new DataView(b.buffer);let i=0;
+  for(;i<b.length-4;i++)if(b[i]==109&&b[i+1]==111&&b[i+2]==118&&b[i+3]==105){i+=4;break}/* 'movi' */
+  while(i+8<=b.length){const id=String.fromCharCode(b[i],b[i+1],b[i+2],b[i+3]),sz=dv.getUint32(i+4,true);
+    if(id=='idx1'||sz>b.length)break;if(id=='00dc'&&i+8+sz<=b.length)P.frames.push(b.subarray(i+8,i+8+sz));i+=8+sz+(sz&1);}
+  $('seek').max=Math.max(0,P.frames.length-1);
+  $('ptitle').textContent=$('ptitle').textContent.replace('cargando…',`${P.frames.length} cuadros · ${fmt(P.frames.length*P.dt/1000)}`);
+  tick();
+}
+function draw(k){const f=P.frames[k];if(!f)return;const im=new Image(),u=URL.createObjectURL(new Blob([f],{type:'image/jpeg'}));
+  im.onload=()=>{const cv=$('cv');if(cv.width!=im.width){cv.width=im.width;cv.height=im.height}cv.getContext('2d').drawImage(im,0,0);URL.revokeObjectURL(u)};im.src=u;
+  $('seek').value=k;$('ptime').textContent=fmt(k*P.dt/1000)+' / '+fmt(P.frames.length*P.dt/1000);}
+function tick(){if(!P.run)return;draw(P.i);P.i++;if(P.i>=P.frames.length){P.i=P.frames.length-1;P.run=false;$('pp').textContent='▶';return}P.t=setTimeout(tick,P.dt);}
+function stop(){if(P.t)clearTimeout(P.t);P.run=false}
+$('pp').onclick=()=>{if(P.run){stop();$('pp').textContent='▶'}else{if(P.i>=P.frames.length-1)P.i=0;P.run=true;$('pp').textContent='⏸';tick()}};
+$('seek').oninput=e=>{P.i=+e.target.value;draw(P.i)};
+$('close').onclick=()=>{stop();$('player').style.display='none'};
+$('del').onclick=async()=>{if(!confirm('¿Borrar este clip?'))return;await fetch('/cgi-bin/rec?borrar='+P.n,{method:'POST'});stop();$('player').style.display='none';load()};
+load();setInterval(load,60000);
+</script></body></html>
+EOF

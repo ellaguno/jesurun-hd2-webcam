@@ -1,0 +1,13 @@
+/build/
+# binarios generados (se publican en Releases)
+/boot/zImage-hd2
+/boot/hd2.dtb
+/boot/uInitrd-hd2
+/boot/hd2boot.scr
+/u-boot/*.bin
+# configuración personal: nunca subir
+/sd-respaldo/
+/wifi.conf
+/camera.conf
+/logo.png
+*.avi

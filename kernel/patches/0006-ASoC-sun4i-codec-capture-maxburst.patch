@@ -1,0 +1,12 @@
+diff -ruN a/sound/soc/sunxi/sun4i-codec.c b/sound/soc/sunxi/sun4i-codec.c
+--- a/sound/soc/sunxi/sun4i-codec.c	2026-12-03 09:57:53.779482030 -0600
++++ b/sound/soc/sunxi/sun4i-codec.c	2026-12-03 09:57:53.787273347 -0600
+@@ -1815,7 +1815,7 @@
+ 
+ 	/* DMA configuration for RX FIFO */
+ 	scodec->capture_dma_data.addr = res->start + quirks->reg_adc_rxdata;
+-	scodec->capture_dma_data.maxburst = 8;
++	scodec->capture_dma_data.maxburst = 4;	/* A10: como el BSP; con 8 la captura no espera al DRQ */
+ 	scodec->capture_dma_data.addr_width = DMA_SLAVE_BUSWIDTH_2_BYTES;
+ 
+ 	ret = devm_snd_soc_register_component(&pdev->dev, quirks->codec,

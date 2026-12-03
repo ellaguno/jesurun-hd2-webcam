@@ -1,0 +1,12 @@
+#!/bin/sh
+# Recibe el logo (cuerpo crudo del POST: PNG o JPEG) y lo guarda en la microSD
+echo "Content-Type: text/plain; charset=utf-8"; echo
+if [ "$REQUEST_METHOD" != POST ] || [ "${CONTENT_LENGTH:-0}" -le 0 ] || [ "$CONTENT_LENGTH" -gt 2000000 ]; then
+	echo "Archivo vacío o demasiado grande (máximo 2 MB)"; exit 0
+fi
+head -c "$CONTENT_LENGTH" > /tmp/logo.up
+sig=$(head -c 4 /tmp/logo.up | od -A n -t x1 | tr -d ' \n')
+case "$sig" in
+	89504e47|ffd8ff*) mv /tmp/logo.up /mnt/logo.png; sync; killall -HUP uvc-bridge; echo "Logo guardado" ;;
+	*) rm -f /tmp/logo.up; echo "El archivo no es PNG ni JPEG" ;;
+esac

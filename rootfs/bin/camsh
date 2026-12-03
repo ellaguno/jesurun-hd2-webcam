@@ -1,0 +1,2 @@
+#!/bin/sh
+while IFS= read -r l; do eval "$l"; done

@@ -1,0 +1,164 @@
+#!/bin/busybox sh
+# init de la cámara Jesurun HD2: sensor S5K4EC + gadget USB (UVC webcam + consola serie ACM)
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mount -t configfs configfs /sys/kernel/config
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+exec >/dev/kmsg 2>&1
+echo "== init HD2 =="
+# alimentación sólo por USB: forzar el camino VBUS->IPSOUT del AXP209 (reg 0x30 bit 7)
+i2cset -f -y 0 0x34 0x30 $(( $(i2cget -f -y 0 0x34 0x30) | 0x80 ))
+# sin VHOLD: con puertos USB débiles el AXP no recorta la corriente al caer el voltaje
+# (el corte de seguridad VOFF ~3 V sigue activo)
+i2cset -f -y 0 0x34 0x30 $(( $(i2cget -f -y 0 0x34 0x30) & ~0x40 ))
+
+for i in 1 2 3 4 5; do [ -b /dev/mmcblk0p1 ] && break; sleep 1; done
+mount -t vfat -o iocharset=utf8 /dev/mmcblk0p1 /mnt && echo "SD montada"
+
+# configuración general (página web en http://<ip>/)
+mkdir -p /mnt/rec
+[ -f /mnt/camera.conf ] || printf 'TZ="CST6"\nPOWERLINE="2"\nJPEG_Q="80"\nRECORD="0"\n' > /mnt/camera.conf
+TZ=$(sed -n 's/^TZ="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /mnt/camera.conf | tail -1)
+export TZ=${TZ:-CST6}
+# velocidad máxima de CPU (menos consumo en puertos USB débiles); 864 MHz por defecto
+CPU_MAX=$(sed -n 's/^CPU_MAX="\{0,1\}\([0-9]*\)"\{0,1\}$/\1/p' /mnt/camera.conf | tail -1)
+echo ${CPU_MAX:-864000} > /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null
+
+# registro de fallos del arranque anterior (ramoops) -> microSD
+mkdir -p /sys/fs/pstore && mount -t pstore pstore /sys/fs/pstore 2>/dev/null
+if ls /sys/fs/pstore/* >/dev/null 2>&1; then
+  c=/mnt/crash-$(date +%s); mkdir -p $c && cp /sys/fs/pstore/* $c/ && rm -f /sys/fs/pstore/* && echo "fallo previo guardado en $c"
+fi
+# watchdog de hardware: si el sistema se congela, la placa se reinicia
+watchdog -T 16 -t 4 /dev/watchdog
+
+# tamaño de paquete UVC (1024, 2048 o 3072); configurable en la SD
+MAXP=1024; [ -f /mnt/uvc-maxpacket ] && MAXP=$(cat /mnt/uvc-maxpacket)
+# modo bulk (parámetro de arranque usb_f_uvc.bulk=1): payload de 32 KB
+BRIDGE_ARGS="-m $MAXP"
+grep -q "usb_f_uvc.bulk=1" /proc/cmdline && BRIDGE_ARGS="-b 32768"
+
+# --- alimentación del sensor: LDO3 (axp20_pll) con arranque suave 0.7 -> 2.8 V ---
+r(){ i2cget -f -y 0 0x34 $1; }; w(){ i2cset -f -y 0 0x34 $1 $2; }
+if [ $(( $(r 0x12) & 0x40 )) -eq 0 ]; then
+  w 0x29 0x00; w 0x12 $(( $(r 0x12) | 0x40 ))
+  n=0; while [ $n -le 84 ]; do w 0x29 $n; usleep 15000; n=$((n+2)); done
+fi
+w 0x29 0x54
+echo "LDO3 encendido: $(r 0x12)"
+insmod /lib/modules/s5k4ec.ko && echo "s5k4ec cargado"
+sleep 1
+
+# --- gadget USB por configfs ---
+G=/sys/kernel/config/usb_gadget/hd2
+mkdir -p $G && cd $G
+echo 0x1d6b > idVendor
+echo 0x0104 > idProduct
+echo 0x0200 > bcdUSB
+echo 0xEF > bDeviceClass
+echo 0x02 > bDeviceSubClass
+echo 0x01 > bDeviceProtocol
+mkdir -p strings/0x409
+echo "Jesurun" > strings/0x409/manufacturer
+echo "Jesurun HD2 Camera" > strings/0x409/product
+echo "HD2-0001" > strings/0x409/serialnumber
+mkdir -p configs/c.1/strings/0x409
+echo "UVC + consola" > configs/c.1/strings/0x409/configuration
+echo 500 > configs/c.1/MaxPower
+
+uvc_ok=0
+# frame DIR ANCHO ALTO INTERVALO BPP
+frame(){ mkdir -p $1; echo $2 > $1/wWidth; echo $3 > $1/wHeight
+  echo $(( $2*$3*$5/8 )) > $1/dwMaxVideoFrameBufferSize
+  echo $4 > $1/dwDefaultFrameInterval; echo $4 > $1/dwFrameInterval
+  echo $(( $2*$3*$5*10000000/$4 )) > $1/dwMinBitRate; echo $(( $2*$3*$5*10000000/$4 )) > $1/dwMaxBitRate; }
+if ls /dev/video* >/dev/null 2>&1; then
+  U=functions/uvc.0
+  if mkdir $U; then
+    # controles: processing unit (brillo, contraste, saturación, nitidez, temp. balance,
+    # antiparpadeo, balance auto) y cámara (enfoque absoluto y auto)
+    printf "91\n20\n" > $U/control/processing/default/bmControls
+    printf "32\n0\n2\n" > $U/control/terminal/camera/default/bmControls
+    mkdir -p $U/control/header/h
+    ln -s $U/control/header/h $U/control/class/fs/h
+    ln -s $U/control/header/h $U/control/class/ss/h
+    # formato 1: MJPEG (comprimido en la cámara); el orden de enlace = índice en uvc-bridge
+    M=$U/streaming/mjpeg/m
+    mkdir -p $M
+    frame $M/480p 640 480 333333 8
+    frame $M/720p 1280 720 500000 8
+    # formato 2: YUYV
+    Y=$U/streaming/uncompressed/u
+    mkdir -p $Y
+    frame $Y/480p 640 480 1000000 16
+    frame $Y/720p 1280 720 2500000 16
+    # formato 3: NV12
+    N=$U/streaming/uncompressed/n
+    mkdir -p $N
+    printf '\116\126\061\062\000\000\020\000\200\000\000\252\000\070\233\161' > $N/guidFormat
+    echo 12 > $N/bBitsPerPixel
+    frame $N/480p 640 480 833333 12
+    frame $N/720p 1280 720 2000000 12
+    mkdir -p $U/streaming/header/h
+    ln -s $M $U/streaming/header/h/m
+    ln -s $Y $U/streaming/header/h/u
+    ln -s $N $U/streaming/header/h/n
+    ln -s $U/streaming/header/h $U/streaming/class/fs/h
+    ln -s $U/streaming/header/h $U/streaming/class/hs/h
+    ln -s $U/streaming/header/h $U/streaming/class/ss/h
+    echo $MAXP > $U/streaming_maxpacket
+    echo 1 > $U/streaming_interval
+    ln -s $U configs/c.1/ && uvc_ok=1
+  fi
+fi
+# micrófono: UAC2, estéreo 48 kHz 16 bits, sólo de la placa hacia el host
+# (sólo si existe /mnt/mic-on: el micrófono físico de esta unidad no funciona)
+A=functions/uac2.0
+if [ -f /mnt/mic-on ] && mkdir $A; then
+  # p_* = audio del gadget hacia el host (el host lo graba como micrófono)
+  echo 0 > $A/c_chmask
+  echo 3 > $A/p_chmask; echo 48000 > $A/p_srate; echo 2 > $A/p_ssize
+  echo "Jesurun HD2 Mic" > $A/function_name 2>/dev/null
+  ln -s $A configs/c.1/ && echo "uac2 ok"
+fi
+mkdir -p functions/acm.usb0
+ln -s functions/acm.usb0 configs/c.1/
+ls /sys/class/udc > UDC
+echo "gadget: uvc=$uvc_ok udc=$(cat UDC)"
+cd /
+
+[ $uvc_ok = 1 ] && (while true; do /bin/uvc-bridge $BRIDGE_ARGS >>/tmp/uvc.log 2>&1; echo "uvc-bridge salió $?" >>/tmp/uvc.log; sleep 2; done) &
+# micrófono: desactivado porque el micrófono físico de esta unidad no entrega señal
+# (el software ya funciona). Para activarlo: crear /mnt/mic-on en la SD.
+[ -f /mnt/mic-on ] && (sleep 3; while true; do /bin/mic-bridge >>/tmp/mic.log 2>&1; sleep 2; done) &
+
+# --- WiFi (RTL8188EUS en USB interno). El driver se carga siempre: si no hay red
+#     guardada (o no se alcanza), uvc-bridge escanea un código QR de "compartir WiFi".
+hostname hd2
+(
+  sleep 15   # que el pico del WiFi no coincida con el arranque del sensor/USB
+  insmod /lib/modules/rtl8xxxu.ko
+  for i in $(seq 20); do [ -d /sys/class/net/wlan0 ] && break; sleep 1; done
+  /bin/wifi-up.sh
+  # hora: rdate o cabecera HTTP (busybox sin ntpd); cada 6 h, o cada minuto si aún no hay red
+  while true; do
+    if grep -q "^wlan0	00000000" /proc/net/route && sh /bin/settime.sh; then
+      echo "hora: $(date)" > /dev/kmsg; sleep 21600
+    else sleep 60; fi
+  done
+) > /tmp/wifi.log 2>&1 &
+
+# servidor web de configuración (puerto 80)
+/bin/httpd-conf.sh
+httpd -p 80 -h /www -c /etc/httpd.conf
+
+dmesg > /tmp/dmesg.boot
+while true; do
+  if [ -c /dev/ttyGS0 ]; then
+    stty -F /dev/ttyGS0 -echo raw 2>/dev/null
+    setsid sh -c 'exec /bin/camsh </dev/ttyGS0 >/dev/ttyGS0 2>&1'
+  fi
+  sleep 1
+done

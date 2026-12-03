@@ -1,0 +1,22 @@
+diff -ruN a/board/sunxi/board.c b/board/sunxi/board.c
+--- a/board/sunxi/board.c	2026-12-03 09:57:53.859076678 -0600
++++ b/board/sunxi/board.c	2026-12-03 09:57:53.862273581 -0600
+@@ -564,6 +564,18 @@
+ 	defined CONFIG_AXP809_POWER || defined CONFIG_AXP818_POWER || \
+ 	defined CONFIG_AXP313_POWER || defined CONFIG_AXP717_POWER
+ 	power_failed = axp_init();
++#ifdef CONFIG_AXP209_POWER
++	/*
++	 * Jesurun HD2: allow running from the mini-USB alone. Force the
++	 * VBUS->IPSOUT path (reg 0x30 bit 7) before the CPU voltage/clock
++	 * are raised, otherwise only the DC jack (ACIN) can feed the board.
++	 */
++	if (!power_failed) {
++		pmic_bus_setbits(0x30, 0x80);
++		/* no VHOLD: weak USB ports sag; let VOFF (~3 V) be the only cutoff */
++		pmic_bus_clrbits(0x30, 0x40);
++	}
++#endif
+ 
+ 	if (IS_ENABLED(CONFIG_AXP_DISABLE_BOOT_ON_POWERON) && !power_failed) {
+ 		u8 boot_reason;

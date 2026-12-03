@@ -1,0 +1,185 @@
+#!/bin/sh
+# Página de configuración de la cámara Jesurun HD2 (CGI para busybox httpd)
+CONF=/mnt/camera.conf
+WIFI=/mnt/wifi.conf
+
+# --- utilidades ---
+clean() { printf '%s' "$1" | tr -d '"`$\\\n\r' | cut -c1-63; }      # valores seguros para el archivo
+html() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g'; }
+getconf() { sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}$/\1/p" $CONF 2>/dev/null | tail -1; }
+setconf() { touch $CONF; sed -i "/^$1=/d" $CONF; echo "$1=\"$(clean "$2")\"" >> $CONF; }
+param() { printf '%s' "$POST" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1 | { read -r v; httpd -d "$v"; }; }
+sel() { [ "$1" = "$2" ] && echo selected; }
+chk() { [ "$1" = "1" ] && echo checked; }
+
+msg=""
+if [ "$REQUEST_METHOD" = POST ]; then
+	POST=$(head -c "${CONTENT_LENGTH:-0}")
+	case "$(param action)" in
+	image)
+		for k in BRIGHTNESS CONTRAST SATURATION SHARPNESS WB_TEMP FOCUS TINT_U TINT_V JPEG_Q POWERLINE; do
+			v=$(param $k); [ -n "$v" ] && setconf $k "$v"
+		done
+		setconf AWB "$( [ -n "$(param AWB)" ] && echo 1 || echo 0 )"
+		setconf TINT_AUTO "$( [ -n "$(param TINT_AUTO)" ] && echo 1 || echo 0 )"
+		setconf FOCUS_AUTO "$( [ -n "$(param FOCUS_AUTO)" ] && echo 1 || echo 0 )"
+		killall -HUP uvc-bridge; msg="Ajustes de imagen guardados y aplicados." ;;
+	wbcal)
+		killall -USR2 uvc-bridge
+		msg="Calibrando el blanco (unos 10 s): mantén algo blanco o gris claro frente a la cámara y recarga la página." ;;
+	wbauto)
+		setconf AWB 1; setconf WB_R 0; setconf WB_B 0; killall -HUP uvc-bridge
+		msg="Balance de blancos automático restablecido." ;;
+	calib)
+		killall -USR1 uvc-bridge; sleep 2; killall -HUP uvc-bridge
+		msg="Calibración de tinte solicitada: apunta la cámara a algo blanco o claro (debe haber video activo)." ;;
+	tintreset)
+		setconf TINT_U 0; setconf TINT_V 0; killall -HUP uvc-bridge; msg="Corrección de tinte desactivada." ;;
+	system)
+		setconf TZ "$(param TZ)"
+		v=$(param CPU_MAX); [ -n "$v" ] && { setconf CPU_MAX "$v"; echo "$v" > /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq; }
+		p1=$(param PASSWORD); p2=$(param PASSWORD2)
+		if [ -n "$(param NOPASS)" ]; then setconf PASSWORD ""; msg="Contraseña eliminada. "
+		elif [ -n "$p1" ]; then
+			if [ "$p1" = "$p2" ]; then setconf PASSWORD "$p1"; msg="Contraseña actualizada (usuario: admin). "
+			else msg="Las contraseñas no coinciden. "; fi
+		fi
+		/bin/httpd-conf.sh; killall -HUP httpd uvc-bridge
+		msg="${msg}Sistema guardado. La zona horaria aplica al reiniciar." ;;
+	logo)
+		setconf LOGO "$( [ -n "$(param LOGO)" ] && echo 1 || echo 0 )"
+		for k in LOGO_POS LOGO_SIZE LOGO_OPACITY; do v=$(param $k); [ -n "$v" ] && setconf $k "$v"; done
+		killall -HUP uvc-bridge; msg="Logo guardado y aplicado." ;;
+	record)
+		setconf RECORD "$( [ -n "$(param RECORD)" ] && echo 1 || echo 0 )"
+		setconf REC_MOTION "$( [ -n "$(param REC_MOTION)" ] && echo 1 || echo 0 )"
+		for k in REC_MINUTES REC_FPS REC_KEEP_GB; do v=$(param $k); [ -n "$v" ] && setconf $k "$v"; done
+		killall -HUP uvc-bridge; msg="Grabación guardada." ;;
+	wifi)
+		ssid=$(clean "$(param SSID)"); psk=$(clean "$(param PSK)")
+		if [ -n "$ssid" ] && [ ${#psk} -ge 8 ]; then
+			umask 077
+			printf 'ctrl_interface=/var/run/wpa_supplicant\ncountry=MX\n\nnetwork={\n\tssid="%s"\n\tpsk="%s"\n\tkey_mgmt=WPA-PSK\n}\n' "$ssid" "$psk" > $WIFI
+			sync; msg="WiFi guardado. Reinicia la cámara para conectarse a «$(html "$ssid")»."
+		else msg="Escribe el nombre de la red y una contraseña de al menos 8 caracteres."; fi ;;
+	qrscan)
+		touch /tmp/qrscan
+		msg="Escaneando durante 2 minutos: en tu teléfono abre WiFi → compartir red y muestra el código QR a la cámara (a unos 20–40 cm)." ;;
+	reboot)
+		echo "Content-Type: text/html; charset=utf-8"; echo
+		echo "<meta http-equiv=refresh content='40;url=/cgi-bin/config'><p>Reiniciando… la página se recargará en 40 s.</p>"
+		sync; (sleep 1; umount /mnt; reboot -f) >/dev/null 2>&1 &
+		exit 0 ;;
+	esac
+	sync
+fi
+
+# --- valores actuales ---
+for k in BRIGHTNESS CONTRAST SATURATION SHARPNESS AWB WB_TEMP FOCUS_AUTO FOCUS POWERLINE TINT_U TINT_V JPEG_Q TZ RECORD REC_MINUTES REC_FPS REC_MOTION REC_KEEP_GB LOGO LOGO_POS LOGO_SIZE LOGO_OPACITY TINT_AUTO CPU_MAX; do
+	eval "$k=\"\$(getconf $k)\""
+done
+: ${BRIGHTNESS:=60} ${CONTRAST:=128} ${SATURATION:=128} ${SHARPNESS:=128} ${AWB:=1} ${WB_TEMP:=5500}
+: ${FOCUS_AUTO:=1} ${FOCUS:=0} ${POWERLINE:=2} ${TINT_U:=0} ${TINT_V:=0} ${JPEG_Q:=80} ${TZ:=CST6}
+: ${RECORD:=0} ${REC_MINUTES:=5} ${REC_FPS:=5} ${REC_MOTION:=0} ${REC_KEEP_GB:=2}
+: ${TINT_AUTO:=0} ${CPU_MAX:=864000}
+: ${LOGO:=0} ${LOGO_POS:=br} ${LOGO_SIZE:=15} ${LOGO_OPACITY:=100}
+haslogo=$([ -f /mnt/logo.png ] && echo 1 || echo 0)
+ssid=$(sed -n 's/^[[:space:]]*ssid="\(.*\)"/\1/p' $WIFI 2>/dev/null)
+ip=$(ip -4 addr show wlan0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p')
+disk=$(df -h /mnt 2>/dev/null | awk 'NR==2{print $3" usados de "$2" ("$5")"}')
+nrec=$(ls /mnt/rec 2>/dev/null | wc -l)
+haspass=$([ -n "$(getconf PASSWORD)" ] && echo "sí" || echo "no")
+
+echo "Content-Type: text/html; charset=utf-8"
+echo
+cat <<EOF
+<!doctype html><html lang=es><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Jesurun HD2</title><style>
+body{font-family:system-ui,sans-serif;margin:0;background:#f4f4f5;color:#222}
+header{background:#1f2937;color:#fff;padding:12px 16px}h1{font-size:18px;margin:0}
+main{max-width:760px;margin:auto;padding:12px 16px}section{background:#fff;border-radius:10px;padding:12px 16px;margin:12px 0;box-shadow:0 1px 3px #0002}
+h2{font-size:16px;margin:4px 0 10px}label{display:block;margin:8px 0 2px;font-size:14px}
+input[type=range]{width:100%}input[type=text],input[type=password],select{width:100%;padding:6px;box-sizing:border-box}
+button{margin-top:10px;padding:8px 14px;border:0;border-radius:6px;background:#2563eb;color:#fff;font-size:14px}
+button.sec{background:#6b7280}.msg{background:#dcfce7;border-radius:8px;padding:8px 12px}
+img{width:100%;border-radius:8px;background:#000}small{color:#666}.row{display:flex;gap:8px;align-items:center}.row label{margin:0}
+</style></head><body><header><h1>Cámara Jesurun HD2</h1></header><main>
+EOF
+[ -n "$msg" ] && echo "<p class=msg>$(html "$msg")</p>"
+cat <<EOF
+<section><h2>Vista previa</h2><img src="http://${ip:-$SERVER_ADDR}:8080/stream" alt="video">
+<small>IP $ip · red «$(html "$ssid")» · $(date '+%Y-%m-%d %H:%M') · microSD: $disk · grabaciones: $nrec</small></section>
+
+<section><h2>Imagen</h2><form method=post><input type=hidden name=action value=image>
+<label>Brillo (objetivo de exposición): <output>$BRIGHTNESS</output></label><input type=range name=BRIGHTNESS min=36 max=104 value=$BRIGHTNESS oninput="this.previousElementSibling.firstElementChild.value=value">
+<label>Contraste: <output>$CONTRAST</output></label><input type=range name=CONTRAST min=0 max=256 value=$CONTRAST oninput="this.previousElementSibling.firstElementChild.value=value">
+<label>Saturación: <output>$SATURATION</output></label><input type=range name=SATURATION min=0 max=256 value=$SATURATION oninput="this.previousElementSibling.firstElementChild.value=value">
+<label>Nitidez: <output>$SHARPNESS</output></label><input type=range name=SHARPNESS min=0 max=256 value=$SHARPNESS oninput="this.previousElementSibling.firstElementChild.value=value">
+<div class=row><input type=checkbox name=AWB id=awb $(chk $AWB)><label for=awb>Balance de blancos automático</label></div>
+<label>Temperatura manual (K): <output>$WB_TEMP</output></label><input type=range name=WB_TEMP min=2800 max=6500 step=100 value=$WB_TEMP oninput="this.previousElementSibling.firstElementChild.value=value">
+<label>Corrección de tinte magenta→verde (U): <output>$TINT_U</output></label><input type=range name=TINT_U min=-200 max=200 value=$TINT_U oninput="this.previousElementSibling.firstElementChild.value=value">
+<label>Corrección de tinte rojo→cian (V): <output>$TINT_V</output></label><input type=range name=TINT_V min=-200 max=200 value=$TINT_V oninput="this.previousElementSibling.firstElementChild.value=value">
+<div class=row><input type=checkbox name=TINT_AUTO id=ta $(chk $TINT_AUTO)><label for=ta><b>Tinte automático</b> (se ajusta solo a la luz; usa las zonas claras como referencia)</label></div>
+<div class=row><input type=checkbox name=FOCUS_AUTO id=fa $(chk $FOCUS_AUTO)><label for=fa>Enfoque automático continuo</label></div>
+<label>Enfoque manual (0 = lejos, 255 = cerca): <output>$FOCUS</output></label><input type=range name=FOCUS min=0 max=255 value=$FOCUS oninput="this.previousElementSibling.firstElementChild.value=value">
+<label>Frecuencia de la luz eléctrica</label><select name=POWERLINE><option value=2 $(sel $POWERLINE 2)>60 Hz (México)</option><option value=1 $(sel $POWERLINE 1)>50 Hz</option></select>
+<label>Calidad JPEG: <output>$JPEG_Q</output></label><input type=range name=JPEG_Q min=40 max=95 value=$JPEG_Q oninput="this.previousElementSibling.firstElementChild.value=value">
+<button>Guardar imagen</button></form>
+<p style="margin:14px 0 4px"><b>Balance de blancos personalizado</b> <small>(recomendado si la imagen sale rosada o lavanda: llena la vista con una hoja blanca y pulsa)</small></p>
+<form method=post style="display:inline"><input type=hidden name=action value=wbcal><button>Calibrar blanco</button></form>
+<form method=post style="display:inline"><input type=hidden name=action value=wbauto><button class=sec>Volver a balance automático</button></form>
+<small style="display:block;margin-top:6px">Estado: $( [ "$(getconf AWB)" = 0 ] && [ -n "$(getconf WB_R)" ] && [ "$(getconf WB_R)" != 0 ] && echo "personalizado (R=$(getconf WB_R), B=$(getconf WB_B))" || echo "automático" )</small>
+<details style="margin-top:10px"><summary><small>Corrección de tinte infrarrojo (avanzado)</small></summary>
+<form method=post style="display:inline"><input type=hidden name=action value=calib><button class=sec>Calibrar tinte</button></form>
+<form method=post style="display:inline"><input type=hidden name=action value=tintreset><button class=sec>Quitar corrección</button></form></details></section>
+
+<section><h2>Logo sobre el video</h2>
+<div class=row style="align-items:flex-start;gap:12px">
+<div style="width:120px;height:90px;border-radius:6px;background:repeating-conic-gradient(#ddd 0 25%,#fff 0 50%) 0/16px 16px;display:flex;align-items:center;justify-content:center">
+$( [ "$haslogo" = 1 ] && echo "<img src=\"/logo.png?$(date +%s)\" style=\"max-width:110px;max-height:80px;width:auto\">" || echo "<small>sin logo</small>" )</div>
+<div style="flex:1"><label>Subir imagen (PNG con transparencia; también JPEG)</label><input type=file id=logofile accept="image/png,image/jpeg">
+<button type=button class=sec onclick="up()">Subir logo</button> <small id=upmsg></small></div></div>
+<form method=post><input type=hidden name=action value=logo>
+<div class=row><input type=checkbox name=LOGO id=lg $(chk $LOGO)><label for=lg>Mostrar logo sobre el video (webcam, red y grabaciones)</label></div>
+<label>Esquina</label><select name=LOGO_POS><option value=tl $(sel $LOGO_POS tl)>Arriba izquierda</option><option value=tr $(sel $LOGO_POS tr)>Arriba derecha</option><option value=bl $(sel $LOGO_POS bl)>Abajo izquierda</option><option value=br $(sel $LOGO_POS br)>Abajo derecha</option></select>
+<label>Tamaño (% del ancho del video): <output>$LOGO_SIZE</output></label><input type=range name=LOGO_SIZE min=5 max=40 value=$LOGO_SIZE oninput="this.previousElementSibling.firstElementChild.value=value">
+<label>Opacidad (%): <output>$LOGO_OPACITY</output></label><input type=range name=LOGO_OPACITY min=10 max=100 value=$LOGO_OPACITY oninput="this.previousElementSibling.firstElementChild.value=value">
+<button>Guardar logo</button></form>
+<script>async function up(){const f=document.getElementById('logofile').files[0],m=document.getElementById('upmsg');
+if(!f){m.textContent='Elige un archivo';return}m.textContent='Subiendo…';
+const r=await fetch('/cgi-bin/logo',{method:'POST',body:f});m.textContent=await r.text();setTimeout(()=>location.reload(),800)}</script></section>
+
+<section><h2>Grabación en la microSD</h2><form method=post><input type=hidden name=action value=record>
+<div class=row><input type=checkbox name=RECORD id=rec $(chk $RECORD)><label for=rec><b>Activar grabación</b> (clips con fecha y hora)</label></div>
+<div class=row><input type=checkbox name=REC_MOTION id=mot $(chk $REC_MOTION)><label for=mot>Modo: grabar sólo cuando haya movimiento (si no, graba todo el tiempo)</label></div>
+<small>Estado: $( [ "$RECORD" = 1 ] && { [ "$REC_MOTION" = 1 ] && echo "grabando al detectar movimiento" || echo "grabando continuamente"; } || echo "apagada")</small>
+<label>Duración de cada clip (minutos)</label><input type=text name=REC_MINUTES value=$REC_MINUTES>
+<label>Cuadros por segundo al grabar</label><input type=text name=REC_FPS value=$REC_FPS>
+<label>Espacio máximo para grabaciones (GB; borra los clips más viejos)</label><input type=text name=REC_KEEP_GB value=$REC_KEEP_GB>
+<button>Guardar grabación</button> <a href="/cgi-bin/rec">ver grabaciones</a></form>
+<small>Mientras la webcam USB se usa en formato sin comprimir (YUYV/NV12), la grabación se pausa.</small></section>
+
+<section><h2>WiFi</h2><form method=post autocomplete=off><input type=hidden name=action value=wifi>
+<label>Red (2.4 GHz)</label><input type=text name=SSID value="$(html "$ssid")">
+<label>Contraseña de la red</label><input type=password name=PSK placeholder="(escribe para cambiarla)">
+<button>Guardar WiFi</button></form>
+<form method=post style="margin-top:8px"><input type=hidden name=action value=qrscan><button class=sec>Agregar red con código QR del teléfono</button></form>
+<small>En un lugar nuevo sin red conocida, la cámara busca el código QR sola durante los primeros 10 minutos tras encenderla.</small></section>
+
+<section><h2>Sistema</h2><form method=post autocomplete=off><input type=hidden name=action value=system>
+<label>Zona horaria</label><select name=TZ>
+<option value=CST6 $(sel $TZ CST6)>Centro de México (CDMX, Guadalajara, Monterrey)</option>
+<option value=MST7 $(sel $TZ MST7)>Pacífico (Sonora, Sinaloa, Nayarit, BCS)</option>
+<option value="PST8PDT,M3.2.0,M11.1.0" $(sel "$TZ" "PST8PDT,M3.2.0,M11.1.0")>Noroeste (Baja California)</option>
+<option value=EST5 $(sel $TZ EST5)>Sureste (Quintana Roo)</option>
+<option value=UTC0 $(sel $TZ UTC0)>UTC</option></select>
+<label>Velocidad máxima de CPU (menos = menos consumo; útil en puertos USB débiles)</label><select name=CPU_MAX>
+<option value=624000 $(sel $CPU_MAX 624000)>624 MHz (mínimo consumo)</option><option value=864000 $(sel $CPU_MAX 864000)>864 MHz (recomendado)</option>
+<option value=1008000 $(sel $CPU_MAX 1008000)>1008 MHz (máximo rendimiento)</option></select>
+<label>Contraseña de acceso (usuario «admin»; actual: $haspass)</label><input type=password name=PASSWORD placeholder="nueva contraseña">
+<input type=password name=PASSWORD2 placeholder="repítela" style="margin-top:6px">
+<div class=row><input type=checkbox name=NOPASS id=np><label for=np>Quitar contraseña</label></div>
+<button>Guardar sistema</button></form>
+<form method=post><input type=hidden name=action value=reboot><button class=sec>Reiniciar cámara</button></form></section>
+</main></body></html>
+EOF

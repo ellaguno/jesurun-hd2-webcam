@@ -1,0 +1,14 @@
+diff -ruN a/drivers/dma/sun4i-dma.c b/drivers/dma/sun4i-dma.c
+--- a/drivers/dma/sun4i-dma.c	2026-12-03 09:57:53.758355496 -0600
++++ b/drivers/dma/sun4i-dma.c	2026-12-03 09:57:53.763273272 -0600
+@@ -1193,7 +1193,9 @@
+ 						  BIT(DMA_SLAVE_BUSWIDTH_4_BYTES);
+ 	priv->slave.directions			= BIT(DMA_DEV_TO_MEM) |
+ 						  BIT(DMA_MEM_TO_DEV);
+-	priv->slave.residue_granularity		= DMA_RESIDUE_GRANULARITY_BURST;
++	/* A10: el residuo de los canales NDMA cíclicos no es fiable (la captura de audio
++	 * avanzaba ~100x más rápido); que ALSA cuente periodos completados */
++	priv->slave.residue_granularity		= DMA_RESIDUE_GRANULARITY_DESCRIPTOR;
+ 
+ 	priv->slave.dev = &pdev->dev;
+ 

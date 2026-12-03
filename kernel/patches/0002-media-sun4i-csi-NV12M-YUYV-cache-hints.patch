@@ -1,0 +1,43 @@
+diff -ruN a/drivers/media/platform/sunxi/sun4i-csi/sun4i_dma.c b/drivers/media/platform/sunxi/sun4i-csi/sun4i_dma.c
+--- a/drivers/media/platform/sunxi/sun4i-csi/sun4i_dma.c	2026-12-03 09:57:53.583427961 -0600
++++ b/drivers/media/platform/sunxi/sun4i-csi/sun4i_dma.c	2026-12-03 09:57:53.586272722 -0600
+@@ -416,6 +416,8 @@
+ 	q->min_queued_buffers = 3;
+ 	q->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+ 	q->io_modes = VB2_MMAP | VB2_DMABUF;
++	/* permite búferes con caché (V4L2_MEMORY_FLAG_NON_COHERENT): la CPU los lee mucho más rápido */
++	q->allow_cache_hints = 1;
+ 	q->lock = &csi->lock;
+ 	q->drv_priv = csi;
+ 	q->buf_struct_size = sizeof(struct sun4i_csi_buffer);
+diff -ruN a/drivers/media/platform/sunxi/sun4i-csi/sun4i_v4l2.c b/drivers/media/platform/sunxi/sun4i-csi/sun4i_v4l2.c
+--- a/drivers/media/platform/sunxi/sun4i-csi/sun4i_v4l2.c	2026-12-03 09:57:53.602273771 -0600
++++ b/drivers/media/platform/sunxi/sun4i-csi/sun4i_v4l2.c	2026-12-03 09:57:53.611272800 -0600
+@@ -30,6 +30,27 @@
+ 		.hsub		= 2,
+ 		.vsub		= 2,
+ 	},
++	{
++		.mbus		= MEDIA_BUS_FMT_YUYV8_2X8,
++		.fourcc		= V4L2_PIX_FMT_NV12M,
++		.input		= CSI_INPUT_YUV,
++		.output		= CSI_OUTPUT_YUV_420_UV,
++		.num_planes	= 2,
++		.bpp		= { 8, 16 },
++		.hsub		= 2,
++		.vsub		= 2,
++	},
++	/* Raw pass-through: bytes stored as received (packed YUYV) */
++	{
++		.mbus		= MEDIA_BUS_FMT_YUYV8_2X8,
++		.fourcc		= V4L2_PIX_FMT_YUYV,
++		.input		= CSI_INPUT_RAW,
++		.output		= CSI_OUTPUT_RAW_PASSTHROUGH,
++		.num_planes	= 1,
++		.bpp		= { 16 },
++		.hsub		= 1,
++		.vsub		= 1,
++	},
+ };
+ 
+ const struct sun4i_csi_format *sun4i_csi_find_format(const u32 *fourcc,

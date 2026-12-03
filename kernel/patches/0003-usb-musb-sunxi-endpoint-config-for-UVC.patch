@@ -1,0 +1,37 @@
+diff -ruN a/drivers/usb/musb/sunxi.c b/drivers/usb/musb/sunxi.c
+--- a/drivers/usb/musb/sunxi.c	2026-12-03 09:57:53.664769737 -0600
++++ b/drivers/usb/musb/sunxi.c	2026-12-03 09:57:53.671272986 -0600
+@@ -630,8 +630,14 @@
+ 
+ /* Allwinner OTG supports up to 5 endpoints */
+ static struct musb_fifo_cfg sunxi_musb_mode_cfg_5eps[] = {
+-	MUSB_EP_FIFO_SINGLE(1, FIFO_TX, 512),
+-	MUSB_EP_FIFO_SINGLE(1, FIFO_RX, 512),
++	/*
++	 * EP1 TX carries the UVC high-bandwidth isochronous stream
++	 * (up to 2 x 1024 bytes per microframe, double buffered so PIO can
++	 * refill one half while the other is sent). EP1/EP5 RX are left out so the
++	 * whole layout fits in the 8 KiB FIFO RAM; tiny RX FIFOs would get
++	 * picked for full-speed bulk descriptors and break at high speed.
++	 */
++	MUSB_EP_FIFO_DOUBLE(1, FIFO_TX, 2048),
+ 	MUSB_EP_FIFO_SINGLE(2, FIFO_TX, 512),
+ 	MUSB_EP_FIFO_SINGLE(2, FIFO_RX, 512),
+ 	MUSB_EP_FIFO_SINGLE(3, FIFO_TX, 512),
+@@ -639,7 +645,6 @@
+ 	MUSB_EP_FIFO_SINGLE(4, FIFO_TX, 512),
+ 	MUSB_EP_FIFO_SINGLE(4, FIFO_RX, 512),
+ 	MUSB_EP_FIFO_SINGLE(5, FIFO_TX, 512),
+-	MUSB_EP_FIFO_SINGLE(5, FIFO_RX, 512),
+ };
+ 
+ /* H3/V3s OTG supports only 4 endpoints */
+@@ -660,7 +665,7 @@
+ 	.multipoint	= true,
+ 	.dyn_fifo	= true,
+ 	/* Two FIFOs per endpoint, plus ep_0. */
+-	.num_eps	= (ARRAY_SIZE(sunxi_musb_mode_cfg_5eps) / 2) + 1,
++	.num_eps	= 6,
+ 	.ram_bits	= SUNXI_MUSB_RAM_BITS,
+ };
+ 
